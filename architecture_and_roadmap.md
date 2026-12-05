@@ -39,17 +39,23 @@ edge-depth-estimation/
 │   ├── include/spatial/
 │   │   ├── camera.hpp          # Hardware camera capture abstraction
 │   │   ├── tracker.hpp         # ITracker interface & target structs
-│   │   ├── depth_engine.hpp    # [Planned] Monocular depth inference engine
+│   │   ├── logger.hpp          # Thread-safe Logger singleton & SPATIAL_LOG_* macros
+│   │   ├── profiler.hpp        # Headless Profiler & RAII ScopedTimer
+│   │   ├── depth_engine.hpp    # Monocular depth inference engine (PIMPL)
 │   │   ├── bokeh_filter.hpp    # [Planned] Physics-based synthetic depth-of-field
 │   │   └── gaussian_splat.hpp  # [Planned] 3D Gaussian representation & export
 │   ├── src/
-│   │   ├── camera.cpp          # Linux V4L2 backend, MJPG decode, queue management
-│   │   └── tracker.cpp         # SSD-ResNet10 DNN, Haar, and CenterPoint logic
+│   │   ├── camera.cpp          # Linux V4L2 backend, MJPG decode, background capture thread
+│   │   ├── tracker.cpp         # SSD-ResNet10 DNN, Haar, and CenterPoint logic
+│   │   ├── logger.cpp          # Thread-safe sink implementation
+│   │   ├── profiler.cpp        # Stage timing & summary formatter
+│   │   └── depth_engine.cpp    # OpenCV DNN ONNX backend (MiDaS v2.1 Small)
 │   ├── apps/
-│   │   └── main.cpp            # Real-time event loop & latency profiler HUD
+│   │   └── main.cpp            # Real-time event loop & stage profiler
 │   └── data/
 │       ├── deploy.prototxt     # SSD-ResNet10 network graph definition
-│       └── res10_300x300...    # SSD-ResNet10 trained weights (11MB)
+│       ├── res10_300x300...    # SSD-ResNet10 trained weights (11MB)
+│       └── model-small.onnx    # MiDaS v2.1 Small (ONNX Opset 12, 256x256)
 └── prototype/                  # Python Gradio reference implementation (on prototype branch)
 ```
 
@@ -81,32 +87,41 @@ To achieve a locked 60 FPS regardless of camera sensor hiccups:
 
 Use this checklist to track your learning and progress as you take ownership:
 
-### Phase 1: Camera & Tracking Mastery (Current)
+### Phase 1: Camera & Tracking Mastery (Completed)
 - [x] Basic OpenCV camera loop at 720p.
 - [x] Implement polymorphic tracking interface (`ITracker`).
 - [x] Integrate deep learning face detection (`DnnFaceTracker` with SSD-ResNet10).
-- [x] Add real-time millisecond latency profiler (`Cam`, `AI`, `GUI`).
+- [x] Add real-time millisecond latency profiler (`CameraMs`, `TargetMs`, `RenderMs`).
 - [x] Clean up unused/broken model files.
-- [ ] **Exercise**: Experiment with camera exposure & gain via [`Camera::setExposure`](file:///home/mrctrl/Desktop/Workspace/projects/edge-depth-estimation/cpp/src/camera.cpp#L85-L106) to find the best balance of grain vs. latency.
-- [ ] **Exercise**: Implement a separate capture thread (`std::thread` + `std::atomic<bool>`) inside `Camera` to completely eliminate camera block from the main loop.
+- [x] Implement separate capture thread (`Camera::captureWorker()`) to eliminate blocking camera waits from the main loop (`CameraMs` ~2.3ms when `exposure_dynamic_framerate=0`).
 
-### Phase 2: Monocular Depth Engine (Next)
-- [ ] Export `Depth-Anything-V2-Small` to ONNX (using the Python prototype weights).
-- [ ] Implement [`spatial::DepthEngine`](file:///home/mrctrl/Desktop/Workspace/projects/edge-depth-estimation/cpp/include/spatial/depth_engine.hpp) using `cv::dnn::readNetFromONNX`.
-- [ ] Pre-process image ($518 \times 518$ normalized float tensor with ImageNet mean/std).
-- [ ] Extract inverse depth map $m \in [0, 1]$ and linearize to metric depth $z \propto 1/m$.
+### Phase 1.5: Clean Foundation (Completed)
+- [x] Implement thread-safe, sink-configurable `spatial::Logger` (`SPATIAL_LOG_*` macros).
+- [x] Decouple `spatial::Profiler` from OpenCV GUI and add RAII `ScopedTimer`.
+
+### Phase 2: Monocular Depth Engine (In Progress)
+- [x] **2.1:** Add PIMPL (`struct Impl`) and `DepthEngine::loadModel()` using OpenCV DNN + `model-small.onnx` (MiDaS v2.1 Small, ONNX Opset 12).
+- [x] **2.2:** Implement `DepthEngine::estimate()` preprocessing (`blobFromImage`) + `forward()` inference + zero-copy 2D resize (`DepthMs` ~55.2ms on Desktop CPU).
+- [ ] **2.3:** Implement `DepthEngine::linearizeDisparity()` ($z = 1/d$ with `skyFloor` clamping) and `coloredDepth` (`COLORMAP_INFERNO`) visualization.
+- [ ] **2.4:** Implement `DepthEngine::getDepthAt()` and sample subject depth at `TrackedTarget.center`.
+- [ ] **2.5:** Run `DepthEngine::estimate()` on a background worker thread so the main tracking/rendering loop stays locked at 30 FPS on Desktop CPU.
 
 ### Phase 3: Synthetic Bokeh Filter
-- [ ] Implement [`spatial::BokehFilter`](file:///home/mrctrl/Desktop/Workspace/projects/edge-depth-estimation/cpp/include/spatial/bokeh_filter.hpp).
+- [ ] Implement `spatial::BokehFilter`.
 - [ ] Sample focus depth $z_{\text{focus}}$ from the `TrackedTarget.center` point provided by the tracker.
 - [ ] Compute circle of confusion (CoC) map: $C(x, y) \propto |z(x, y) - z_{\text{focus}}|$.
-- [ ] Apply depth-guided blur (separable recursive Gaussian or bilateral filter).
+- [ ] Apply depth-guided blur (separable recursive Gaussian or multi-scale blending) with smooth rack-focus transitions.
 
 ### Phase 4: 3D Edge Gaussian Splatting
-- [ ] Implement [`spatial::GaussianSplat`](file:///home/mrctrl/Desktop/Workspace/projects/edge-depth-estimation/cpp/include/spatial/gaussian_splat.hpp).
+- [ ] Implement `spatial::GaussianSplatEngine`.
 - [ ] Back-project 2D pixels $(u, v)$ and depth $z$ into 3D camera space point clouds:
   $$X = \frac{(u - c_x) \cdot z}{f_x}, \quad Y = \frac{(v - c_y) \cdot z}{f_y}, \quad Z = z$$
 - [ ] Export point cloud and splat attributes (position, scale, rotation quaternion, spherical harmonics color) to `.ply` file.
+
+### Phase 5: Multi-Target Edge Deployment & Showcase
+- [ ] **Jetson Nano:** Add GStreamer `nvarguscamerasrc` adapter for IMX219 CSI + TensorRT FP16 backend inside `DepthEngine::Impl`.
+- [ ] **Android NDK:** Build `libspatial_core.so` via CMake/NDK, add JNI bridge (`spatial_jni.cpp`) for `CameraX` frames, and integrate NCNN/NNAPI inference.
+- [ ] **Portfolio Showcase:** Publish cross-platform per-stage benchmark table (`Desktop CPU` vs `Jetson Nano TRT` vs `Android NDK`) and a live rack-focus demo GIF in `README.md`.
 
 ---
 

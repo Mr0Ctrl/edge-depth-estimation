@@ -50,7 +50,6 @@ int main(int argc, char *argv[])
     depthEngine.loadModel("cpp/data/model-small.onnx", true);
     cv::Mat depthMap;
     cv::Mat depthVis;
-    cv::Mat normDepth;
     cv::Mat frame;
 
     std::cout << "[INFO] Spatial Engine running. Press 'q' or 'ESC' to exit.\n";
@@ -76,13 +75,12 @@ int main(int argc, char *argv[])
         bool hasDepth = false;
         {
             spatial::ScopedTimer t(profiler, "DepthMs");
-            hasDepth = depthEngine.estimate(frame, depthMap);
+            hasDepth = depthEngine.estimate(frame, depthMap, &depthVis);
         }
 
-        if (hasDepth && !depthMap.empty())
+        if (!hasDepth || depthVis.empty())
         {
-            cv::normalize(depthMap, normDepth, 0.0, 255.0, cv::NORM_MINMAX, CV_8U);
-            cv::applyColorMap(normDepth, depthVis, cv::COLORMAP_INFERNO);
+            continue;
         }
 
         // C. Visual Overlays

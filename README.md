@@ -29,17 +29,23 @@ edge-depth-estimation/
 │   ├── include/spatial/        # Public API headers
 │   │   ├── camera.hpp          # Hardware camera capture abstraction
 │   │   ├── tracker.hpp         # ITracker polymorphic tracking interface
-│   │   ├── depth_engine.hpp    # Monocular depth inference engine
-│   │   ├── bokeh_filter.hpp    # Synthetic aperture bokeh filter
-│   │   └── gaussian_splat.hpp  # 3D Gaussian splat generation & export
+│   │   ├── logger.hpp          # Thread-safe Logger singleton & SPATIAL_LOG_* macros
+│   │   ├── profiler.hpp        # Headless Profiler & RAII ScopedTimer
+│   │   ├── depth_engine.hpp    # Monocular depth inference engine (PIMPL)
+│   │   ├── bokeh_filter.hpp    # [Planned] Synthetic aperture bokeh filter
+│   │   └── gaussian_splat.hpp  # [Planned] 3D Gaussian splat generation & export
 │   ├── src/                    # Implementations
-│   │   ├── camera.cpp          # Linux V4L2 backend with MJPG decode & buffer depth 1
-│   │   └── tracker.cpp         # SSD-ResNet10 deep learning & fallback trackers
+│   │   ├── camera.cpp          # Linux V4L2 backend, MJPG decode, background worker thread
+│   │   ├── tracker.cpp         # SSD-ResNet10 deep learning & fallback trackers
+│   │   ├── logger.cpp          # Thread-safe sink implementation
+│   │   ├── profiler.cpp        # Stage timing & summary formatter
+│   │   └── depth_engine.cpp    # OpenCV DNN ONNX backend (MiDaS v2.1 Small)
 │   ├── apps/
-│   │   └── main.cpp            # Main loop & real-time latency profiler HUD
+│   │   └── main.cpp            # Main loop & real-time stage profiler
 │   └── data/                   # Neural network weights and model definitions
 │       ├── deploy.prototxt     # SSD-ResNet10 model structure
-│       └── res10_300x300...    # SSD-ResNet10 trained weights (11MB)
+│       ├── res10_300x300...    # SSD-ResNet10 trained weights (11MB)
+│       └── model-small.onnx    # MiDaS v2.1 Small (ONNX Opset 12, 256x256)
 └── prototype/                  # Python reference prototype (on prototype branch)
 ```
 
@@ -59,16 +65,30 @@ All tracking algorithms implement the abstract [`spatial::ITracker`](cpp/include
 
 ---
 
-## Real-Time Latency Profiler HUD
+### 3. PIMPL Backend Abstraction & Zero Hot-Loop Allocations
+- **`DepthEngine` PIMPL**: Inference backends (`cv::dnn::Net` on Desktop, TensorRT on Jetson, NCNN/NNAPI on Android) and reusable scratch `cv::Mat` buffers live inside `DepthEngine::Impl`, keeping public headers platform-agnostic and avoiding per-frame heap allocations.
+- **Headless Logging & RAII Profiling**: [`Logger`](cpp/include/spatial/logger.hpp) and [`Profiler` / `ScopedTimer`](cpp/include/spatial/profiler.hpp) decouple diagnostics from GUI windows so `spatial_core` runs identically on Desktop, headless Jetson, and Android Logcat.
 
-The application displays a real-time diagnostic overlay:
+---
+
+## Real-Time Stage Profiler & Benchmarks
+
+`Profiler::summary()` reports rolling per-stage latencies via `SPATIAL_LOG_INFO`:
 ```text
-FPS: 22.0 (1280x720)
-Cam: 45.2ms | AI: 14.1ms | GUI: 1.2ms
+[INFO] FPS: 15.67 | RenderMs: 4.17ms | DepthMs: 55.23ms | TargetMs: 1.91ms | CameraMs: 2.28ms
 ```
-- **`Cam`**: Time spent waiting for the camera sensor to expose and transfer a frame over USB.
-- **`AI`**: Execution time of the neural network forward pass on CPU.
-- **`GUI`**: Window draw and event poll latency.
+- **`CameraMs`**: Wait time for the background V4L2 capture worker (`~2.3 ms` at 30 FPS with `exposure_dynamic_framerate=0`).
+- **`TargetMs`**: Face detection / tracking (`DnnFaceTracker` SSD-ResNet10).
+- **`DepthMs`**: Monocular depth forward pass (`MiDaS v2.1 Small` ONNX on Desktop CPU).
+- **`RenderMs`**: Visualization and display event poll latency.
+
+### Target Platform Matrix
+
+| Target Platform | Camera Adapter | Depth Backend | Status |
+| :--- | :--- | :--- | :--- |
+| **Ubuntu Desktop** | `V4L2` MJPG Worker Thread | OpenCV DNN (CPU / ONNX Opset 12) | **Active (~15.7 FPS)** |
+| **NVIDIA Jetson Nano** | GStreamer `nvarguscamerasrc` (IMX219 CSI) | TensorRT FP16 (`.engine`) | Planned (Phase 5) |
+| **Android (NDK/JNI)** | `CameraX` / `Camera2` via JNI | NCNN / ONNX Runtime / NNAPI | Planned (Phase 5) |
 
 ---
 
